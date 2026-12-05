@@ -1,0 +1,68 @@
+name: Build Android 17 ARMv8 APK
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 17 (API 37) SDK Platform and Build-Tools
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          AVAILABLE=$(sdkmanager --list)
+          PLATFORM_PKG=$(echo "$AVAILABLE" | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -V | tail -n 1 || true)
+          BUILD_TOOLS_PKG=$(echo "$AVAILABLE" | grep -oE 'build-tools;37\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)
+          PLATFORM_PKG="${PLATFORM_PKG:-platforms;android-37.0}"
+          BUILD_TOOLS_PKG="${BUILD_TOOLS_PKG:-build-tools;37.0.0}"
+          echo "Installing SDK packages: platform-tools, ${PLATFORM_PKG}, ${BUILD_TOOLS_PKG}"
+          sdkmanager "platform-tools" "${PLATFORM_PKG}" "${BUILD_TOOLS_PKG}"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Release ARMv8 APK
+        run: gradle assembleRelease --stacktrace
+
+      - name: Verify APK Metadata & Signature
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="app/build/outputs/apk/release/mirror-app-v1.1-android17-arm64-v8a.apk"
+          cp "$APK_PATH" "$OUT_APK"
+          ls -lh "$OUT_APK"
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools"/37.* | sort -V | tail -n 1)
+          echo "=== AAPT2 BADGING ==="
+          "${BUILD_TOOLS_DIR}/aapt2" dump badging "$OUT_APK" | grep -E "package:|sdkVersion:|targetSdkVersion:|native-code:" || true
+          echo "=== NATIVE LIBS IN APK ==="
+          unzip -l "$OUT_APK" | grep "lib/" || echo "(no native .so files bundled)"
+          echo "=== APKSIGNER VERIFY ==="
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "$OUT_APK"
+
+      - name: Upload ARMv8 APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-app-android17-arm64-v8a
+          path: app/build/outputs/apk/release/mirror-app-v1.1-android17-arm64-v8a.apk
+          retention-days: 30
